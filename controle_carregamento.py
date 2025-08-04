@@ -3,8 +3,9 @@ import zipfile
 import streamlit as st
 import pandas as pd
 from datetime import datetime
-from io import BytesIO, StringIO
+from io import BytesIO
 from PIL import Image
+from pathlib import Path
 
 # =============================================
 # CONFIGURAÇÕES INICIAIS
@@ -17,21 +18,32 @@ st.set_page_config(
     layout="wide"
 )
 
-# Pasta para salvar as imagens
-UPLOAD_FOLDER = "uploads"
-os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+# Configuração de diretórios
+BASE_DIR = Path(__file__).parent
+DATA_DIR = BASE_DIR / "data"
+UPLOAD_DIR = DATA_DIR / "uploads"
+
+# Garante que os diretórios existam
+DATA_DIR.mkdir(exist_ok=True)
+UPLOAD_DIR.mkdir(exist_ok=True)
+
+# Caminho do arquivo CSV
+DB_PATH = DATA_DIR / "database.csv"
 
 # Inicialização do session_state
 if 'data' not in st.session_state:
-    st.session_state.data = pd.DataFrame(columns=[
-        'Nota Fiscal', 
-        'Número do Lacre', 
-        'Fotos', 
-        'Salvo por SC', 
-        'Confirmado por RJ', 
-        'Data/Hora SC', 
-        'Data/Hora RJ'
-    ])
+    if DB_PATH.exists():
+        st.session_state.data = pd.read_csv(DB_PATH)
+    else:
+        st.session_state.data = pd.DataFrame(columns=[
+            'Nota Fiscal', 
+            'Número do Lacre', 
+            'Fotos', 
+            'Salvo por SC', 
+            'Confirmado por RJ', 
+            'Data/Hora SC', 
+            'Data/Hora RJ'
+        ])
     
 if 'logged_in' not in st.session_state:
     st.session_state.logged_in = False
@@ -43,17 +55,23 @@ if 'form_data' not in st.session_state:
     st.session_state.form_data = {'nf': '', 'lacre': '', 'fotos': []}
 
 # =============================================
-# FUNÇÕES AUXILIARES
+# FUNÇÕES AUXILIARES (CORRIGIDAS)
 # =============================================
 
 def create_zip():
     """Cria um arquivo ZIP com todas as imagens salvas"""
     zip_buffer = BytesIO()
     with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zipf:
-        for root, _, files in os.walk(UPLOAD_FOLDER):
-            for file in files:
-                file_path = os.path.join(root, file)
-                zipf.write(file_path, file)
+        # Adiciona o banco de dados apenas se existir
+        if DB_PATH.exists():
+            zipf.write(DB_PATH, arcname="database.csv")
+        
+        # Adiciona as imagens se existirem
+        if UPLOAD_DIR.exists():
+            for root, _, files in os.walk(UPLOAD_DIR):
+                for file in files:
+                    file_path = os.path.join(root, file)
+                    zipf.write(file_path, arcname=f"uploads/{file}")
     zip_buffer.seek(0)
     return zip_buffer
 
@@ -63,6 +81,24 @@ def perform_logout():
     st.session_state.user_type = None
     st.session_state.form_data = {'nf': '', 'lacre': '', 'fotos': []}
     st.rerun()
+
+def save_image_locally(uploaded_file):
+    """Salva uma imagem no diretório de uploads com nome único"""
+    # Gera um nome único para o arquivo
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    file_ext = os.path.splitext(uploaded_file.name)[1]
+    new_filename = f"{timestamp}_{uploaded_file.name.replace(' ', '_')}"
+    file_path = UPLOAD_DIR / new_filename
+    
+    # Salva o arquivo
+    with open(file_path, "wb") as f:
+        f.write(uploaded_file.getbuffer())
+    
+    return new_filename
+
+def save_data_locally():
+    """Salva o DataFrame no arquivo CSV"""
+    st.session_state.data.to_csv(DB_PATH, index=False)
 
 def save_data():
     """Salva os dados do formulário e as imagens"""
@@ -75,10 +111,8 @@ def save_data():
         saved_files = []
         for foto in st.session_state.form_data['fotos']:
             try:
-                file_path = os.path.join(UPLOAD_FOLDER, foto.name)
-                with open(file_path, "wb") as f:
-                    f.write(foto.getbuffer())
-                saved_files.append(foto.name)
+                filename = save_image_locally(foto)
+                saved_files.append(filename)
             except Exception as e:
                 st.error(f"Erro ao salvar {foto.name}: {str(e)}")
                 continue
@@ -98,6 +132,7 @@ def save_data():
         }
         
         st.session_state.data = pd.concat([st.session_state.data, pd.DataFrame([new_entry])], ignore_index=True)
+        save_data_locally()  # Salva no arquivo CSV
         st.success(f"Dados salvos! Imagens salvas: {len(saved_files)}")
         st.session_state.form_data = {'nf': '', 'lacre': '', 'fotos': []}
         
@@ -105,6 +140,7 @@ def save_data():
         for idx in st.session_state.confirmados:
             st.session_state.data.at[idx, 'Confirmado por RJ'] = "✅"
             st.session_state.data.at[idx, 'Data/Hora RJ'] = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+        save_data_locally()  # Salva no arquivo CSV
         st.success("Confirmações salvas!")
         del st.session_state.confirmados
         st.rerun()
@@ -122,7 +158,7 @@ def export_data():
         )
 
 # =============================================
-# INTERFACE DO USUÁRIO
+# INTERFACE DO USUÁRIO (ATUALIZADA)
 # =============================================
 
 # Tela de login
@@ -158,28 +194,52 @@ else:
     st.title("Controle de Carregamento de Container")
     
     # =============================================
-    # SIDEBAR
+    # SIDEBAR (ATUALIZADA)
     # =============================================
     with st.sidebar:
         st.markdown(f"### 👤 Usuário: {st.session_state.user_type}")
         
-        # Botão para baixar todas as imagens
-        if os.path.exists(UPLOAD_FOLDER) and any(os.scandir(UPLOAD_FOLDER)):
-            st.markdown("---")
-            st.markdown("### 📦 Opções de Imagens")
-            if st.button("🗑️ Limpar Todas as Imagens", use_container_width=True):
-                for file in os.listdir(UPLOAD_FOLDER):
-                    os.remove(os.path.join(UPLOAD_FOLDER, file))
-                st.rerun()
-                
-            zip_buffer = create_zip()
-            st.download_button(
-                label="📥 Baixar Todas as Imagens (ZIP)",
-                data=zip_buffer,
-                file_name="imagens_carregamento.zip",
-                mime="application/zip",
-                use_container_width=True
-            )
+        # Botão para backup
+        st.markdown("---")
+        st.markdown("### 💾 Backup Completo")
+        
+        # Verifica se há dados para backup
+        has_data = DB_PATH.exists() or any(UPLOAD_DIR.iterdir())
+        
+        if has_data:
+            try:
+                zip_buffer = create_zip()
+                st.download_button(
+                    label="📥 Baixar Backup Completo (ZIP)",
+                    data=zip_buffer,
+                    file_name=f"backup_carregamento_{datetime.now().strftime('%Y%m%d')}.zip",
+                    mime="application/zip",
+                    use_container_width=True
+                )
+            except Exception as e:
+                st.error(f"Erro ao criar backup: {str(e)}")
+        else:
+            st.warning("Nenhum dado disponível para backup")
+        
+        # Upload de backup
+        st.markdown("---")
+        uploaded_backup = st.file_uploader(
+            "📤 Restaurar Backup", 
+            type=["zip"],
+            accept_multiple_files=False,
+            help="Faça upload de um backup ZIP para restaurar os dados"
+        )
+        
+        if uploaded_backup:
+            st.warning("Isso substituirá todos os dados atuais!")
+            if st.button("Confirmar Restauração", use_container_width=True):
+                try:
+                    with zipfile.ZipFile(uploaded_backup) as zip_ref:
+                        zip_ref.extractall(BASE_DIR)
+                    st.success("Backup restaurado com sucesso!")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Erro ao restaurar backup: {str(e)}")
         
         st.markdown("---")
         st.button("🚪 Sair", on_click=perform_logout, use_container_width=True)
@@ -263,12 +323,12 @@ else:
         if image_files:
             cols = st.columns(3)
             for idx, img_name in enumerate(image_files):
-                img_path = os.path.join(UPLOAD_FOLDER, img_name)
+                img_path = UPLOAD_DIR / img_name
                 try:
                     with Image.open(img_path) as img:
                         cols[idx%3].image(img, caption=img_name, use_column_width=True)
                 except Exception as e:
-                    cols[idx%3].error(f"Erro ao carregar {img_name}")
+                    cols[idx%3].error(f"Erro ao carregar {img_name}: {str(e)}")
         else:
             st.info("Nenhuma imagem encontrada para esta Nota Fiscal")
     else:
